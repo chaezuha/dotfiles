@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Install script for these dotfiles.
-# Supported: macOS (Homebrew), Fedora/RHEL-family (dnf), Debian/Ubuntu (apt),
-# Arch (pacman). On rpm-ostree hosts (Fedora Silverblue) it only
-# sets up the font and terminal; the rest runs inside distroboxes. Safe to re-run.
+# Supported: macOS (Homebrew), Fedora (dnf), Debian/Ubuntu (apt). On rpm-ostree
+# hosts (Fedora Silverblue) it only sets up the font; the rest runs inside
+# distroboxes. Safe to re-run.
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die() {
-  printf '\033[1;31merror:\033[0m %s\n' "$*" >&2
-  exit 1
+  printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1
 }
 
 install_macos() {
@@ -21,8 +20,10 @@ install_macos() {
     zsh-autosuggestions zsh-syntax-highlighting; do
     brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
   done
+  # brew refuses to install over an app or font that was put there by hand.
   for pkg in ghostty font-jetbrains-mono-nerd-font; do
-    brew list --cask "$pkg" >/dev/null 2>&1 || brew install --cask "$pkg"
+    brew list --cask "$pkg" >/dev/null 2>&1 || brew install --cask "$pkg" ||
+      warn "Could not install $pkg with Homebrew (already installed by hand?); continuing."
   done
 
   STOW_PACKAGES+=(ghostty)
@@ -30,26 +31,9 @@ install_macos() {
 
 install_fedora() {
   info "Installing packages with dnf"
-
-  # RHEL clones need EPEL for stow, ripgrep, fd, fzf, zoxide, git-delta and
-  # the zsh plugins. Rocky/Alma ship epel-release in their own repos; RHEL
-  # proper only has it as a release RPM from the Fedora project.
-  # Fedora derivatives (Nobara, Bazzite, ...) have their own ID but keep
-  # Fedora's PLATFORM_ID (platform:f43), and EPEL is not for them either.
-  # ($ID, $VERSION_ID and $PLATFORM_ID were set when install_linux sourced
-  # /etc/os-release.)
-  case "${ID:-}:${PLATFORM_ID:-}" in
-  fedora:* | *:platform:f*) ;;
-  *) sudo dnf install -y epel-release 2>/dev/null ||
-    { [ "${ID:-}" = rhel ] &&
-      sudo dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${VERSION_ID%%.*}.noarch.rpm"; } ||
-    warn "Could not enable EPEL; packages it provides (stow, ripgrep, fd, fzf, ...) may be skipped below." ;;
-  esac
-
-  # Only what base RHEL-family repos and Fedora both carry.
-  sudo dnf install -y git nodejs npm python3 gcc unzip zsh
-  # Minimal RHEL-family images ship curl-minimal, which conflicts with the
-  # curl package; either one provides the command, so only install when absent.
+  sudo dnf install -y git stow nodejs npm python3 gcc unzip zsh
+  # Minimal images ship curl-minimal, which conflicts with the curl package;
+  # either one provides the command, so only install when absent.
   command -v curl >/dev/null 2>&1 || sudo dnf install -y curl
 
   # Inside a distrobox (Silverblue) nothing else provides Java, and the
@@ -60,45 +44,26 @@ install_fedora() {
       warn "Could not install java-25-openjdk-devel; nvim's Java tooling will not work."
   fi
 
-  # These are not packaged everywhere (RHEL/EPEL has no gh, and without EPEL
-  # most of them are missing) and one unknown name fails the whole dnf
-  # transaction, so install them one at a time and keep going when one is
-  # missing. Neovim has a release-tarball fallback in main.
-  local pkg
-  for pkg in stow neovim ripgrep fd-find gh fzf zoxide git-delta \
-    zsh-autosuggestions zsh-syntax-highlighting; do
-    sudo dnf install -y "$pkg" 2>/dev/null ||
-      warn "$pkg is not available from dnf on this system; skipping."
-  done
-  command -v stow >/dev/null 2>&1 ||
-    die "stow is required but not available from dnf. On RHEL-family systems it comes from EPEL:" \
-      "https://docs.fedoraproject.org/en-US/epel/ (enable it, then re-run)."
+  sudo dnf install -y --skip-unavailable neovim ripgrep fd-find gh fzf zoxide \
+    git-delta tree-sitter-cli zsh-autosuggestions zsh-syntax-highlighting ||
+    warn "Could not install the optional packages; see the dnf output above."
 
-  # Not in the official Fedora or RHEL/EPEL repos, but try in case a repo provides it.
+  # Not in the official Fedora repos, but try in case a repo provides it.
   sudo dnf install -y starship 2>/dev/null || install_starship_fallback
-
-  install_treesitter_cli dnf
-  command -v gh >/dev/null 2>&1 ||
-    warn "gh is not in RHEL/EPEL. To install it, add GitHub's repo:" \
-      "https://cli.github.com/packages/rpm/gh-cli.repo"
 }
 
-# Some packages (e.g. git-delta) only exist in apt on newer Debian/Ubuntu
-# releases; install what's available and warn about the rest.
+# Missing from older Debian/Ubuntu releases, so none of these may stop the install.
 install_apt_optional() {
   local pkg
   for pkg in "$@"; do
-    if apt-cache show "$pkg" >/dev/null 2>&1; then
-      sudo apt-get install -y "$pkg"
-    else
-      warn "$pkg is not available in apt on this release; skipping."
-    fi
+    sudo apt-get install -y "$pkg" ||
+      warn "Could not install $pkg with apt; skipping."
   done
 }
 
-# starship is in the Arch repos but not in Fedora (COPR only), RHEL/EPEL, and only in
-# the newest Debian/Ubuntu releases; fall back to the official installer,
-# which drops a single binary into ~/.local/bin (already first on PATH).
+# starship is not in Fedora (COPR only) and only in the newest Debian/Ubuntu
+# releases; fall back to the official installer, which drops a single binary
+# into ~/.local/bin.
 install_starship_fallback() {
   if command -v starship >/dev/null 2>&1; then
     return
@@ -106,7 +71,7 @@ install_starship_fallback() {
   info "starship not available from the package manager; using the official installer"
   # The installer refuses a -b directory that doesn't exist yet (fresh installs).
   mkdir -p "$HOME/.local/bin"
-  curl -sS https://starship.rs/install.sh | sh -s -- -y -b "$HOME/.local/bin" ||
+  curl -fsSL https://starship.rs/install.sh | sh -s -- -y -b "$HOME/.local/bin" ||
     warn "starship install failed; the shell config falls back to a plain prompt."
 }
 
@@ -140,39 +105,29 @@ treesitter_is_current() {
 }
 
 # nvim-treesitter (as locked in lazy-lock.json) needs a recent tree-sitter CLI
-# and distro packages are often behind (Debian 13, Ubuntu 26.04). Install the
-# package ($1 is apt or dnf) only when it is new enough: LazyVim installs its
-# own copy through mason when no tree-sitter is on PATH, so a stale one is
-# worse than none. npm is not an option; nvim-treesitter rejects it.
+# and apt is often behind (Debian 13, Ubuntu 26.04). Install the package only
+# when it is new enough: LazyVim installs its own copy through mason when no
+# tree-sitter is on PATH, so a stale one is worse than none. npm is not an
+# option; nvim-treesitter rejects it.
 install_treesitter_cli() {
-  local manager="$1" candidate="" glibc
+  local candidate glibc
   if treesitter_is_current; then
     return 0
   fi
 
-  # awk (not head or sed q) reads all the output: see the SIGPIPE note in
-  # install_nerd_font_linux.
-  case "$manager" in
-  apt) candidate="$(apt-cache policy tree-sitter-cli 2>/dev/null |
-    awk '$1 == "Candidate:" { print $2 }')" || candidate="" ;;
-  dnf) candidate="$(dnf -q repoquery --latest-limit=1 --queryformat '%{version}\n' tree-sitter-cli 2>/dev/null |
-    awk 'NF && !seen { print; seen = 1 }')" || candidate="" ;;
-  esac
+  candidate="$(apt-cache policy tree-sitter-cli 2>/dev/null |
+    awk '$1 == "Candidate:" { print $2 }')" || candidate=""
   if version_at_least "$candidate" "$TREESITTER_MIN_VERSION"; then
-    info "Installing tree-sitter-cli $candidate with $manager"
-    case "$manager" in
-    apt) sudo apt-get install -y tree-sitter-cli ;;
-    dnf) sudo dnf install -y tree-sitter-cli ;;
-    esac || warn "Could not install tree-sitter-cli with $manager."
+    install_apt_optional tree-sitter-cli
     return 0
   fi
 
   if command -v tree-sitter >/dev/null 2>&1; then
-    warn "$(command -v tree-sitter) is older than $TREESITTER_MIN_VERSION or does not run, and $manager has nothing newer." \
+    warn "$(command -v tree-sitter) is older than $TREESITTER_MIN_VERSION or does not run, and apt has nothing newer." \
       "Remove it so LazyVim can install its own through mason" \
       "(if an earlier run of this script put it there: sudo npm rm -g tree-sitter-cli)."
   else
-    info "No tree-sitter CLI $TREESITTER_MIN_VERSION+ available from $manager; LazyVim installs it through mason when nvim first starts"
+    info "No tree-sitter CLI $TREESITTER_MIN_VERSION+ available from apt; LazyVim installs it through mason when nvim first starts"
   fi
   glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null)" || glibc=""
   glibc="${glibc#glibc }"
@@ -194,22 +149,16 @@ link_fdfind() {
 }
 
 # The plugins locked in lazy-lock.json (nvim-treesitter) need Neovim 0.12+,
-# which not every distro repo has caught up to (Debian stable, Ubuntu LTS,
-# RHEL/EPEL). When the packaged build is too old or missing, fall back to the
-# official release tarball in ~/.local/opt/nvim, like the starship fallback.
-# The release binaries need glibc 2.34+, so older distros still end up with
-# the warning.
+# which not every distro repo has caught up to (Debian stable, Ubuntu LTS). When
+# the packaged build is too old or missing, fall back to the official release
+# tarball in ~/.local/opt/nvim, like the starship fallback. The release binaries
+# need glibc 2.34+, so older distros still end up with the warning.
 nvim_is_current() {
   "$1" --headless -u NONE -i NONE -n -c 'if has("nvim-0.12") | q | else | cq | endif' >/dev/null 2>&1
 }
 
 install_neovim_fallback() {
-  # Accept the packaged nvim or a previously installed fallback copy
-  # (~/.local/bin may not be on PATH yet during a first run).
   if command -v nvim >/dev/null 2>&1 && nvim_is_current nvim; then
-    return
-  fi
-  if [ -x "$HOME/.local/bin/nvim" ] && nvim_is_current "$HOME/.local/bin/nvim"; then
     return
   fi
 
@@ -249,21 +198,12 @@ install_neovim_fallback() {
   rm -rf "$tmp"
 }
 
-install_starship_apt() {
-  if apt-cache show starship >/dev/null 2>&1; then
-    sudo apt-get install -y starship
-  else
-    install_starship_fallback
-  fi
-}
-
 # .gitconfig points git at delta unconditionally, but delta isn't packaged
-# everywhere (older Debian/Ubuntu, RHEL without EPEL). Fall back to a static
-# binary from the GitHub release; failing that, override the pager in
-# ~/.gitconfig.local (included last, so it wins) so git isn't left invoking
-# a missing command.
+# everywhere (older Debian/Ubuntu). Fall back to a static binary from the GitHub
+# release; failing that, override the pager in ~/.gitconfig.local (included
+# last, so it wins) so git isn't left invoking a missing command.
 install_delta_fallback() {
-  if command -v delta >/dev/null 2>&1 || [ -x "$HOME/.local/bin/delta" ]; then
+  if command -v delta >/dev/null 2>&1; then
     return
   fi
 
@@ -293,45 +233,35 @@ install_delta_fallback() {
   git config --file "$HOME/.gitconfig.local" interactive.diffFilter cat
 }
 
-# Shared by Debian and Ubuntu; the caller has already run apt-get update.
-# gh and zoxide are missing from older releases (Debian 11, Ubuntu 20.04),
-# so they go through install_apt_optional instead of failing the install.
-install_apt_packages() {
-  sudo apt-get install -y git stow neovim nodejs npm ripgrep fd-find \
-    python3 python3-venv build-essential unzip curl fzf \
-    zsh zsh-autosuggestions zsh-syntax-highlighting
-  install_apt_optional git-delta gh zoxide
-  install_treesitter_cli apt
-  install_starship_apt
-  link_fdfind
-}
-
 # Debian, Ubuntu and their derivatives. apt's Neovim is usually too old; the
 # release-tarball fallback in main covers that.
 install_debian() {
   info "Installing packages with apt"
   sudo apt-get update
-  install_apt_packages
+  sudo apt-get install -y git stow neovim nodejs npm ripgrep fd-find \
+    python3 python3-venv build-essential unzip curl fzf \
+    zsh zsh-autosuggestions zsh-syntax-highlighting
+  install_apt_optional git-delta gh zoxide
+  install_treesitter_cli
+  sudo apt-get install -y starship 2>/dev/null || install_starship_fallback
+  link_fdfind
 }
 
-install_arch() {
-  info "Installing packages with pacman"
-  sudo pacman -S --needed --noconfirm git stow neovim nodejs npm ripgrep fd python gcc unzip curl \
-    tree-sitter-cli github-cli fzf zoxide git-delta starship \
-    zsh zsh-autosuggestions zsh-syntax-highlighting
+# RHEL and its clones also claim to be like Fedora, but only Fedora and its
+# derivatives have a PLATFORM_ID of platform:f<release>.
+install_for_distro() {
+  case "${ID:-} ${ID_LIKE:-} ${PLATFORM_ID:-}" in
+  fedora\ * | *platform:f*) install_fedora ;;
+  *debian* | *ubuntu*) install_debian ;;
+  *) die "Unsupported distribution '${ID:-unknown}'. Install the tools listed under \"Doing it by hand\" in README.md, then run: stow ${STOW_PACKAGES[*]}" ;;
+  esac
 }
 
 install_linux() {
   [ -r /etc/os-release ] || die "Cannot detect Linux distribution (/etc/os-release missing)."
   # shellcheck source=/dev/null
   . /etc/os-release
-
-  case "${ID:-} ${ID_LIKE:-}" in
-  *fedora* | *rhel*) install_fedora ;;
-  *debian* | *ubuntu*) install_debian ;;
-  *arch*) install_arch ;;
-  *) die "Unsupported distribution '${ID:-unknown}'. Install git, stow, neovim, node, ripgrep, fd, tree-sitter, gh, python3, starship, zsh (plus zsh-autosuggestions and zsh-syntax-highlighting), and a C compiler manually, then run: stow ${STOW_PACKAGES[*]}" ;;
-  esac
+  install_for_distro
 }
 
 # On macOS the font comes from a Homebrew cask; on Linux, download the
@@ -342,8 +272,8 @@ install_nerd_font_linux() {
   # resolve 'JetBrainsMono Nerd Font' to an italic face.
   local faces fontdir="$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
   faces=(JetBrainsMonoNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf)
-  if ! command -v fc-list >/dev/null 2>&1; then
-    warn "fontconfig not installed; skipping JetBrainsMono Nerd Font install."
+  if ! command -v fc-list >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    warn "fontconfig or unzip not installed; skipping JetBrainsMono Nerd Font install."
     return
   fi
   # Earlier runs unzipped the whole release here; drop the extra faces.
@@ -409,41 +339,30 @@ detect_environment() {
   fi
 }
 
-# Shown on the host by install.sh and documented in the README. The stowed
-# .gitconfig pages through delta, which only exists inside the boxes. A shell
-# function (not exported) keeps it from leaking into `distrobox enter`.
-print_host_bashrc_snippet() {
-  cat <<'SNIPPET'
-    # dotfiles: delta only exists inside the distroboxes.
-    if [ -z "${CONTAINER_ID:-}" ] && ! command -v delta >/dev/null 2>&1; then
-        git() { command git -c core.pager=less -c interactive.diffFilter=cat "$@"; }
-    fi
-SNIPPET
-}
-
 # On an rpm-ostree host only the font lives on the host; packages, stow and
-# git setup happen inside the distroboxes (see distrobox.ini).
+# git setup happen inside the distroboxes (see distrobox.ini). The bashrc
+# snippet is also in the README: the stowed .gitconfig pages through delta,
+# which only exists inside the boxes.
 setup_ostree_host() {
   info "rpm-ostree host detected; setting up only the font here"
-  if command -v unzip >/dev/null 2>&1 && command -v fc-list >/dev/null 2>&1; then
-    install_nerd_font_linux
-  else
-    warn "unzip or fc-list missing on the host; skipping JetBrainsMono Nerd Font install."
-  fi
+  install_nerd_font_linux
 
-  cat <<EOF
+  cat <<'EOF'
 
 Next steps:
   1. ./silverblue/host.sh                  (layers distrobox)
   2. Reboot
   3. ./silverblue/assemble.sh              (creates the main and dev boxes)
   4. distrobox enter main, then: ~/dotfiles/install.sh
-  5. distrobox enter dev, then:  "\$DISTROBOX_HOST_HOME/dotfiles/install.sh"
+  5. distrobox enter dev, then:  "$DISTROBOX_HOST_HOME/dotfiles/install.sh"
      (~/dotfiles only exists in dev after this first run)
   6. Optional: so git works in a plain host terminal, add to ~/.bashrc:
 
+    # dotfiles: delta only exists inside the distroboxes.
+    if [ -z "${CONTAINER_ID:-}" ] && ! command -v delta >/dev/null 2>&1; then
+        git() { command git -c core.pager=less -c interactive.diffFilter=cat "$@"; }
+    fi
 EOF
-  print_host_bashrc_snippet
 }
 
 # Boxes with their own home lack the real home's keys, projects and this repo.
@@ -512,8 +431,7 @@ set_default_shell_zsh() {
   # USER is unset in some containers.
   local zsh current user="${USER:-$(id -un)}"
   zsh="$(command -v zsh)" || {
-    warn "zsh not found; leaving login shell unchanged."
-    return 0
+    warn "zsh not found; leaving login shell unchanged."; return 0
   }
 
   current="$(getent passwd "$user" | cut -d: -f7)" || current=""
@@ -592,15 +510,17 @@ stow_packages() {
     return
   fi
 
-  # Stow refused because something real sits where a symlink belongs.
-  # Only back up a conflicting file when it is clearly not ours: a regular
-  # file, not the same inode as the repo's copy, and sitting at its literal
-  # physical path (not reached through a symlinked parent, which could be
-  # this repo's own files). Anything ambiguous is left for stow to report
-  # as a conflict rather than moved. Files that stow's default ignore list
-  # never links are skipped too: moving them would leave nothing behind.
-  local pkg file target bak base suffix backup_count=0 backup_failed=false
+  # Stow refused because something real sits where a symlink belongs. Only
+  # back up a conflicting file when it is clearly not ours: a regular file,
+  # not the same inode as the repo's copy, and sitting at its literal physical
+  # path under the home (not reached through a symlinked folder inside it,
+  # which could be this repo's own files). Anything ambiguous is left for stow
+  # to report as a conflict rather than moved. Files that stow's default
+  # ignore list never links are skipped too: moving them would leave nothing
+  # behind.
+  local pkg file target bak suffix real_home backup_count=0 backup_failed=false
   local backups=()
+  real_home="$(cd "$HOME" && pwd -P)" || return 1
   for pkg in "${STOW_PACKAGES[@]}"; do
     while IFS= read -r file; do
       case "${file##*/}" in
@@ -612,17 +532,13 @@ stow_packages() {
       target="$HOME/${file#"$pkg"/}"
       if [ -f "$target" ] && [ ! -L "$target" ] &&
         ! [ "$target" -ef "$file" ] &&
-        [ "$(realpath "$target")" = "$target" ]; then
+        [ "$(realpath "$target")" = "$real_home/${file#"$pkg"/}" ]; then
         bak="$target.bak"
-        if path_exists "$bak"; then
-          base="$target.bak.$(date +%Y%m%d%H%M%S)"
-          bak="$base"
-          suffix=0
-          while path_exists "$bak"; do
-            suffix=$((suffix + 1))
-            bak="$base.$suffix"
-          done
-        fi
+        suffix=0
+        while path_exists "$bak"; do
+          suffix=$((suffix + 1))
+          bak="$target.bak.$suffix"
+        done
         warn "Backing up existing $target to $bak"
         if ! move_without_clobbering "$target" "$bak"; then
           warn "Could not back up $target to $bak; stopping installation."
@@ -686,7 +602,7 @@ seed_local_from_backup() {
 # Run inside a disposable repository, so project-local config cannot affect
 # validation of the newly installed global config and its local overrides.
 probe_git_signing() {
-  local repo="$1" enabled format version tree status
+  local repo="$1" enabled tree status
   if enabled="$(git -C "$repo" config --bool --get commit.gpgsign)"; then
     if [ "$enabled" = false ]; then
       info "Git signing explicitly disabled; skipping signing check."
@@ -696,27 +612,6 @@ probe_git_signing() {
     status=$?
     [ "$status" -eq 1 ] || return "$status"
   fi
-  if format="$(git -C "$repo" config --get gpg.format)"; then
-    :
-  else
-    status=$?
-    [ "$status" -eq 1 ] || return "$status"
-    format=openpgp
-  fi
-  if [ "$format" = ssh ]; then
-    version="$(git --version)" || return 1
-    if [[ "$version" =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]]; then
-      if [ "${BASH_REMATCH[1]}" -lt 2 ] ||
-        { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 34 ]; }; then
-        warn "SSH signing requires Git 2.34 or newer; found $version. Upgrade Git and re-run."
-        return 1
-      fi
-    else
-      warn "Could not determine SSH signing support from: $version"
-      return 1
-    fi
-  fi
-
   info "Checking Git signing; a passphrase, security-key touch, or agent approval may be requested."
   tree="$(git -C "$repo" hash-object -t tree -w --stdin </dev/null)" || return 1
   git -C "$repo" commit-tree -S "$tree" -m 'Dotfiles signing check' >/dev/null
@@ -754,17 +649,25 @@ main() {
   ZPROFILE_BACKUP=""
   ENVIRONMENT=normal
 
-  case "$OS" in
-  Darwin) install_macos ;;
-  Linux)
+  if [ "$OS" = Linux ]; then
     ENVIRONMENT="$(detect_environment)"
     case "$ENVIRONMENT" in
     ostree-host)
-      setup_ostree_host
-      return 0
+      setup_ostree_host; return 0
       ;;
     distrobox-own) link_box_home_paths ;;
     esac
+  fi
+
+  # The PATH the stowed shells will have: finds a Homebrew or ~/.local/bin
+  # that isn't on PATH yet, and in a box with its own home drops the host's
+  # ~/.local/bin, whose tools would otherwise look already installed here.
+  # shellcheck source=shell/.config/shell/env.sh
+  . shell/.config/shell/env.sh
+
+  case "$OS" in
+  Darwin) install_macos ;;
+  Linux)
     install_linux
     install_neovim_fallback
     install_delta_fallback

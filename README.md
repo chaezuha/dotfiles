@@ -12,7 +12,7 @@ cd ~/dotfiles
 
 Then open a new terminal (on Linux, log out and back in so zsh becomes the login shell) and run `nvim` once to let LazyVim pull its plugins.
 
-The script installs everything with whatever package manager the system has (Homebrew, dnf, apt or pacman), grabs JetBrainsMono Nerd Font, and stows the configs. It's fine to run again whenever. Anything already sitting where a symlink needs to go gets moved to `<file>.bak` first, so nothing gets clobbered.
+The script installs everything with whatever package manager the system has (Homebrew, dnf or apt), grabs JetBrainsMono Nerd Font, and stows the configs. It's fine to run again whenever. Anything already sitting where a symlink needs to go gets moved to `<file>.bak` first, so nothing gets clobbered.
 
 You need git, Homebrew on a Mac, `sudo` on Linux, and an SSH key at `~/.ssh/id_ed25519` loaded into your agent.
 
@@ -55,10 +55,9 @@ Shell changes for every machine go in `shell/.zshrc` (or `shell/.config/shell/*.
 
 ## Distro quirks
 
-- **RHEL family:** turns on EPEL to get stow.
 - **Debian/Ubuntu:** `fd` is called `fdfind`, so it gets symlinked to `~/.local/bin/fd`. Older releases without `git-delta`, `gh` or `zoxide` packages just skip them.
 - **Any Linux:** if the distro doesn't package starship, delta or a new enough neovim (0.12+, which the locked plugins need), they get installed under `~/.local` instead. The neovim release binary needs glibc 2.34+.
-- **tree-sitter CLI:** nvim-treesitter needs 0.26.1+, so the distro package is only installed when it's that new. Otherwise LazyVim installs its own through mason the first time `nvim` starts (that binary needs glibc 2.39+).
+- **tree-sitter CLI:** nvim-treesitter needs 0.26.1+, so the apt package is only installed when it's that new (Fedora's is). Otherwise LazyVim installs its own through mason the first time `nvim` starts (that binary needs glibc 2.39+).
 
 ## Fedora Silverblue
 
@@ -115,7 +114,7 @@ fi
 
 ## Doing it by hand
 
-On a distro the script doesn't know, install these first: stow, git, neovim (0.12+), node, ripgrep, fd, tree-sitter CLI (0.26.1+), gh, python3, starship, zsh (plus zsh-autosuggestions and zsh-syntax-highlighting), and a C compiler.
+The script only knows macOS, Fedora and Debian/Ubuntu (and their derivatives, but not RHEL). On anything else, install these first: stow, git, neovim (0.12+), node, ripgrep, fd, tree-sitter CLI (0.26.1+), gh, python3, starship, zsh (plus zsh-autosuggestions and zsh-syntax-highlighting), and a C compiler.
 
 Then stow whatever you want (this also works for just grabbing a few configs):
 
@@ -141,7 +140,7 @@ The configs are symlinks, so most changes apply right after the pull. `exec zsh`
 - `~/.gitconfig.local` gets a credential helper: `osxkeychain` on Mac, `libsecret` on Linux if it's installed, `cache` otherwise.
 - If delta can't be installed, the pager falls back to `less` in `~/.gitconfig.local`.
 - SSH signing needs Git 2.34+. The installer never makes keys or turns signing off.
-- If `<file>.bak` already exists, the backup gets a timestamp instead. Package installs are never rolled back.
+- If `<file>.bak` already exists, the backup gets a number instead (`<file>.bak.1`). Package installs are never rolled back.
 
 ## Tests
 

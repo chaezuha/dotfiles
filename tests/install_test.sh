@@ -74,16 +74,15 @@ test_source_helpers() {
 }
 
 test_backup_seed_and_rerun() {
-    # Force both the initial and timestamped names to be occupied.
-    date() { printf '20000101000000\n'; }
+    # Occupy the first few backup names with a symlink, a file and a directory.
     ln -s "$HOME/missing" "$HOME/.zshrc.bak"
-    printf 'older backup\n' >"$HOME/.zshrc.bak.20000101000000"
-    mkdir "$HOME/.zshrc.bak.20000101000000.1"
+    printf 'older backup\n' >"$HOME/.zshrc.bak.1"
+    mkdir "$HOME/.zshrc.bak.2"
     stow_packages
-    assert test "$ZSHRC_BACKUP" = "$HOME/.zshrc.bak.20000101000000.2"
+    assert test "$ZSHRC_BACKUP" = "$HOME/.zshrc.bak.3"
     assert test -L "$HOME/.zshrc.bak"
-    assert test -d "$HOME/.zshrc.bak.20000101000000.1"
-    assert grep -qx 'older backup' "$HOME/.zshrc.bak.20000101000000"
+    assert test -d "$HOME/.zshrc.bak.2"
+    assert grep -qx 'older backup' "$HOME/.zshrc.bak.1"
     assert test -L "$HOME/.zshrc"
     umask 022
     seed_local_from_backup "$ZSHRC_BACKUP" "$HOME/.zshrc.local"
@@ -99,6 +98,27 @@ test_backup_seed_and_rerun() {
     rm "$HOME/.zshrc.local"
     seed_local_from_backup "$ZSHRC_BACKUP" "$HOME/.zshrc.local"
     assert test ! -e "$HOME/.zshrc.local"
+}
+
+test_symlinked_home_backup() {
+    # As with /home -> /var/home: $HOME is not its own physical path.
+    ln -s "$HOME" "$TMPDIR/home-link"
+    export HOME="$TMPDIR/home-link"
+    # A folder inside the home that is a symlink is still left alone.
+    mkdir -p shell/.config/app "$HOME/elsewhere"
+    printf 'repo\n' >shell/.config/app/conf
+    printf 'mine\n' >"$HOME/elsewhere/conf"
+    mkdir "$HOME/.config"
+    ln -s "$HOME/elsewhere" "$HOME/.config/app"
+    expect_failure stow_packages
+    assert grep -qx mine "$HOME/elsewhere/conf"
+    assert test ! -e "$HOME/elsewhere/conf.bak"
+    assert test ! -L "$HOME/.zshrc"
+    rm "$HOME/.config/app"
+
+    stow_packages
+    assert test -L "$HOME/.zshrc"
+    assert grep -qx '# current personal settings' "$HOME/.zshrc.bak"
 }
 
 test_stale_regular_backup() {
@@ -263,26 +283,22 @@ signing_config() {
     cp "$REPO/gitconfig/.gitconfig" "$HOME/.gitconfig"
 }
 
-test_signing_disabled_and_old_git() {
+test_signing_failure_and_disabled() {
     signing_config
     mkdir "$HOME/bin"
     export AUDIT_REAL_GIT="$REAL_GIT" AUDIT_GIT_LOG="$HOME/git.log"
     cat >"$HOME/bin/git" <<'STUB'
 #!/usr/bin/env bash
-if [ "$1" = --version ]; then echo 'git version 2.30.2'; exit; fi
 printf '%s\n' "$*" >>"$AUDIT_GIT_LOG"
 exec "$AUDIT_REAL_GIT" "$@"
 STUB
     chmod +x "$HOME/bin/git"
     export PATH="$HOME/bin:$TEST_PATH"
-    expect_failure validate_git_signing 2>"$HOME/error.log"
-    assert grep -F 'requires Git 2.34' "$HOME/error.log"
-    assert_no_probe
     git config --file "$HOME/.gitconfig.local" gpg.format openpgp
     git config --file "$HOME/.gitconfig.local" gpg.program "$HOME/missing-gpg"
     expect_failure validate_git_signing 2>"$HOME/error.log"
     assert grep -F 'commit-tree' "$HOME/git.log"
-    expect_failure grep -F 'requires Git 2.34' "$HOME/error.log"
+    assert grep -F 'signing setup incomplete' "$HOME/error.log"
     assert_no_probe
     git config --file "$HOME/.gitconfig.local" commit.gpgsign false
     validate_git_signing
@@ -396,8 +412,6 @@ test_ostree_host_main() {
     stow_packages() { forbidden stow_packages; }
     validate_git_signing() { forbidden validate_git_signing; }
     export_nvim_to_host() { forbidden export_nvim_to_host; }
-    unzip() { :; }
-    fc-list() { :; }
     install_nerd_font_linux() { printf 'font\n' >>"$events"; }
     main >"$HOME/out.log"
     assert test ! -e "$HOME/forbidden"
@@ -406,12 +420,14 @@ test_ostree_host_main() {
     assert grep -F 'silverblue/host.sh' "$HOME/out.log"
     assert grep -F 'silverblue/assemble.sh' "$HOME/out.log"
     assert grep -F 'git() { command git -c core.pager=less -c interactive.diffFilter=cat "$@"; }' "$HOME/out.log"
-    # Without unzip the font is skipped with a warning.
-    rm "$events"
-    unset -f unzip
-    PATH="$(bare_path cat dirname)" main >/dev/null 2>"$HOME/err.log"
+}
+
+test_nerd_font_needs_unzip() {
+    fc-list() { forbidden fc-list; }
+    curl() { forbidden curl "$@"; }
+    PATH="$(bare_path)" install_nerd_font_linux >/dev/null 2>"$HOME/err.log"
     assert grep -F 'skipping JetBrainsMono' "$HOME/err.log"
-    assert test ! -e "$events"
+    assert test ! -e "$HOME/forbidden"
 }
 
 test_nerd_font_prunes_extra_faces() {
@@ -471,6 +487,28 @@ test_distrobox_main_modes() {
     printf 'links\ninstall\nshell\nstow\nsigning\n' >"$HOME/expected"
     assert cmp "$HOME/expected" "$events"
     assert test ! -e "$HOME/forbidden"
+}
+
+test_own_box_ignores_host_tools() {
+    # distrobox passes the host's PATH in. What main put in the real
+    # ~/.local/bin must not look installed in a box with its own home.
+    local host="$HOME/host"
+    mkdir -p "$host/.local/bin"
+    printf '#!/bin/sh\n' >"$host/.local/bin/starship"
+    chmod +x "$host/.local/bin/starship"
+    export CONTAINER_ID=dev DISTROBOX_HOST_HOME="$host" PATH="$host/.local/bin:$TEST_PATH"
+    uname() { printf 'Linux\n'; }
+    link_box_home_paths() { :; }
+    install_linux() { printf ':%s:\n' "$PATH" >"$HOME/path"; command -v starship >"$HOME/found" || :; }
+    install_neovim_fallback() { :; }
+    install_delta_fallback() { :; }
+    set_default_shell_zsh() { :; }
+    setup_git_credential_helper() { :; }
+    stow_packages() { :; }
+    validate_git_signing() { :; }
+    main >/dev/null
+    expect_failure grep -F "$host" "$HOME/found"
+    assert grep -F ":$HOME/.local/bin:" "$HOME/path"
 }
 
 test_box_home_links() {
@@ -694,56 +732,49 @@ test_version_at_least() {
 
 test_treesitter_cli_gate() {
     local pkg_version=0.22.6-1 libc_version=2.41 path
-    # Not named candidate/glibc: the stubs run inside install_treesitter_cli,
-    # whose locals of those names would shadow these.
     TREESITTER_MIN_VERSION=0.26.1
     # Hide any tree-sitter installed on the machine running the suite.
     path="$(bare_path awk grep rm)"
     PATH="$path"
     apt-cache() { printf 'tree-sitter-cli:\n  Installed: (none)\n  Candidate: %s\n' "$pkg_version"; }
-    dnf() { printf '\n%s\n' "$pkg_version"; }
     getconf() { printf 'glibc %s\n' "$libc_version"; }
     sudo() { printf '%s\n' "$*" >>"$HOME/sudo"; }
     npm() { forbidden npm "$@"; }
 
     # Package too old, nothing on PATH: install nothing, leave it to mason.
-    install_treesitter_cli apt >"$HOME/out" 2>"$HOME/err"
+    install_treesitter_cli >"$HOME/out" 2>"$HOME/err"
     assert grep -F mason "$HOME/out"
     assert test ! -s "$HOME/err"
     assert test ! -e "$HOME/sudo"
 
     # Same on an old glibc: the mason binary will not run either.
     libc_version=2.36
-    install_treesitter_cli apt >/dev/null 2>"$HOME/err"
+    install_treesitter_cli >/dev/null 2>"$HOME/err"
     assert grep -F 'older than 2.39' "$HOME/err"
     assert test ! -e "$HOME/sudo"
     libc_version=2.41
 
     # A stale or broken tree-sitter on PATH blocks mason: warn about it.
     tree-sitter() { printf 'tree-sitter 0.22.6 (abc123)\n'; }
-    install_treesitter_cli apt >/dev/null 2>"$HOME/err"
+    install_treesitter_cli >/dev/null 2>"$HOME/err"
     assert grep -F 'Remove it' "$HOME/err"
     tree-sitter() { return 127; }
-    install_treesitter_cli apt >/dev/null 2>"$HOME/err"
+    install_treesitter_cli >/dev/null 2>"$HOME/err"
     assert grep -F 'Remove it' "$HOME/err"
     assert test ! -e "$HOME/sudo"
 
     # Already current: nothing to do, the package manager is not consulted.
     tree-sitter() { printf 'tree-sitter 0.26.11 (abc123)\n'; }
     pkg_version=forbidden
-    install_treesitter_cli apt >"$HOME/out" 2>&1
+    install_treesitter_cli >"$HOME/out" 2>&1
     assert test ! -s "$HOME/out"
     assert test ! -e "$HOME/sudo"
     unset -f tree-sitter
 
-    # Package new enough: install it, with either package manager.
+    # Package new enough: install it.
     pkg_version=0.26.11-2
-    install_treesitter_cli apt >/dev/null 2>&1
+    install_treesitter_cli >/dev/null 2>&1
     assert grep -Fx 'apt-get install -y tree-sitter-cli' "$HOME/sudo"
-    rm "$HOME/sudo"
-    pkg_version=0.26.11
-    install_treesitter_cli dnf >/dev/null 2>&1
-    assert grep -Fx 'dnf install -y tree-sitter-cli' "$HOME/sudo"
     assert test ! -e "$HOME/forbidden"
 }
 
@@ -777,29 +808,73 @@ test_neovim_fallback_verifies() {
     assert test -d "$HOME/.local/opt/nvim"
 }
 
-test_fedora_epel_gate() {
-    local ID PLATFORM_ID VERSION_ID
-    sudo() { printf '%s\n' "$*" >>"$HOME/sudo"; }
-    install_starship_fallback() { :; }
-    install_treesitter_cli() { :; }
-
-    # Fedora derivatives keep Fedora's PLATFORM_ID and have no EPEL.
-    ID=nobara PLATFORM_ID=platform:f43 VERSION_ID=43
-    install_fedora >/dev/null 2>&1
-    expect_failure grep -F epel-release "$HOME/sudo"
-    assert grep -Fx 'dnf install -y git nodejs npm python3 gcc unzip zsh' "$HOME/sudo"
+test_fedora_packages() {
+    sudo() {
+        printf '%s\n' "$*" >>"$HOME/sudo"
+        case "$*" in *--skip-unavailable*) return 1 ;; esac
+    }
+    # A failure in the optional packages is reported but does not stop the run.
+    install_fedora >/dev/null 2>"$HOME/err"
+    assert grep -F 'optional packages' "$HOME/err"
+    assert grep -Fx 'dnf install -y git stow nodejs npm python3 gcc unzip zsh' "$HOME/sudo"
+    assert grep -F -- '--skip-unavailable neovim' "$HOME/sudo"
+    assert grep -Fx 'dnf install -y starship' "$HOME/sudo"
     # curl is already on the machine running the suite, so it is not installed.
     expect_failure grep -Fx 'dnf install -y curl' "$HOME/sudo"
-
-    rm "$HOME/sudo"
-    ID=fedora PLATFORM_ID=platform:f43
+    # Java is only for boxes.
+    expect_failure grep -F openjdk "$HOME/sudo"
+    export CONTAINER_ID=main
     install_fedora >/dev/null 2>&1
-    expect_failure grep -F epel-release "$HOME/sudo"
+    assert grep -Fx 'dnf install -y java-25-openjdk-devel' "$HOME/sudo"
+}
 
-    rm "$HOME/sudo"
-    ID=rocky PLATFORM_ID=platform:el9 VERSION_ID=9.6
-    install_fedora >/dev/null 2>&1
-    assert grep -Fx 'dnf install -y epel-release' "$HOME/sudo"
+test_distro_dispatch() {
+    install_fedora() { echo fedora; }
+    install_debian() { echo debian; }
+    dispatch() { ID="$1" ID_LIKE="$2" PLATFORM_ID="$3" install_for_distro; }
+    assert test "$(dispatch fedora '' platform:f45)" = fedora
+    assert test "$(dispatch fedora '' '')" = fedora
+    # Nobara claims to be like RHEL as well, but is a Fedora derivative.
+    assert test "$(dispatch nobara 'rhel centos fedora' platform:f43)" = fedora
+    assert test "$(dispatch debian '' '')" = debian
+    assert test "$(dispatch linuxmint 'ubuntu debian' '')" = debian
+    local id
+    for id in rhel rocky arch; do
+        (dispatch "$id" 'rhel centos fedora' platform:el9) >"$HOME/out" 2>"$HOME/err" &
+        expect_failure wait "$!"
+        assert grep -F "Unsupported distribution '$id'" "$HOME/err"
+        assert test ! -s "$HOME/out"
+    done
+}
+
+test_apt_optional_failure_continues() {
+    apt-cache() { :; }
+    sudo() {
+        printf '%s\n' "$*" >>"$HOME/sudo"
+        case "$*" in *' gh') return 1 ;; esac
+    }
+    install_apt_optional git-delta gh zoxide 2>"$HOME/err"
+    assert grep -F 'Could not install gh' "$HOME/err"
+    assert grep -Fx 'apt-get install -y zoxide' "$HOME/sudo"
+}
+
+test_brew_failures() {
+    local failing=--cask
+    brew() {
+        case "$*" in
+            list*) return 1 ;;
+            "install $failing"*) return 1 ;;
+        esac
+    }
+    # Ghostty or the font installed by hand: warn and carry on.
+    install_macos >/dev/null 2>"$HOME/err"
+    assert grep -F 'Could not install ghostty' "$HOME/err"
+    assert test "${STOW_PACKAGES[*]}" = 'shell ghostty'
+    # A missing required formula still stops the run. In the background,
+    # because errexit is off inside a condition.
+    failing=stow
+    (install_macos) >/dev/null 2>&1 &
+    expect_failure wait "$!"
 }
 
 test_default_shell_without_user() {
@@ -816,16 +891,18 @@ test_default_shell_without_user() {
 
 for test_name in \
     test_version_at_least test_treesitter_cli_gate test_neovim_fallback_verifies \
-    test_fedora_epel_gate test_default_shell_without_user \
-    test_source_helpers test_backup_seed_and_rerun test_stale_regular_backup \
+    test_fedora_packages test_distro_dispatch test_apt_optional_failure_continues \
+    test_brew_failures test_default_shell_without_user \
+    test_source_helpers test_backup_seed_and_rerun test_symlinked_home_backup test_stale_regular_backup \
     test_seed_destinations_and_failure test_no_clobber_results \
     test_unresolved_conflict test_backup_failure_rollback test_apply_failure_rollback \
     test_partial_apply_retains_backup test_zprofile_backup \
     test_stow_ignored_not_backed_up test_credential_helper test_nvim_isolation \
-    test_signing_disabled_and_old_git test_real_signing test_probe_setup_failure \
+    test_signing_failure_and_disabled test_real_signing test_probe_setup_failure \
     test_main_order test_zshrc_sources_local \
     test_detect_environment test_ostree_host_main \
     test_nerd_font_prunes_extra_faces test_nerd_font_installs_four_faces \
+    test_nerd_font_needs_unzip test_own_box_ignores_host_tools \
     test_distrobox_main_modes \
     test_box_home_links test_export_nvim test_assemble_wrapper \
     test_env_drops_host_bin_in_own_box test_host_script_refuses; do
