@@ -36,6 +36,7 @@ To add a new one, make a folder that mirrors the home-dir path (e.g. `tmux/.conf
 | `gitconfig` | `~/.gitconfig` | delta pager, nvim editor, SSH signing, rebase on pull |
 | `gitignore` | `~/.config/git/ignore` | global ignores for OS/editor junk |
 | `ghostty` | `~/.config/ghostty/config` | Mac only |
+| `dux` | `~/.config/dms/` | Dux Shell settings, Linux only |
 
 Bash isn't touched.
 
@@ -122,6 +123,7 @@ Then stow whatever you want (this also works for just grabbing a few configs):
 cd ~/dotfiles
 stow shell starship nvim gitconfig gitignore
 stow ghostty   # mac only
+stow dux       # linux only
 ```
 
 `stow -D <package>` removes one again.
@@ -150,3 +152,5 @@ bash tests/install_test.sh
 ```
 
 They run in throwaway home dirs with a fake SSH agent, so they won't touch the real setup. The Silverblue and distrobox paths are tested with stubs, so they run on any machine.
+
+GitHub also runs them on every push and once a week, plus a real install in fresh Fedora, Debian and Ubuntu containers (`tests/real_install.sh`, not meant to be run by hand).

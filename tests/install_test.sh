@@ -471,14 +471,20 @@ test_distrobox_main_modes() {
     set_default_shell_zsh() { printf 'shell\n' >>"$events"; }
     install_nerd_font_linux() { forbidden install_nerd_font_linux; }
     setup_git_credential_helper() { :; }
-    stow_packages() { printf 'stow\n' >>"$events"; }
+    stow_packages() {
+        case " ${STOW_PACKAGES[*]} " in
+            *' dux '*) printf 'stow with dux\n' >>"$events" ;;
+            *)         printf 'stow\n' >>"$events" ;;
+        esac
+    }
     link_box_home_paths() { printf 'links\n' >>"$events"; }
     export_nvim_to_host() { printf 'export\n' >>"$events"; }
     validate_git_signing() { printf 'signing\n' >>"$events"; }
 
+    # Dux is for the real home only, so main gets it and dev doesn't.
     export CONTAINER_ID=main
     main >/dev/null
-    printf 'install\nshell\nstow\nexport\nsigning\n' >"$HOME/expected"
+    printf 'install\nshell\nstow with dux\nexport\nsigning\n' >"$HOME/expected"
     assert cmp "$HOME/expected" "$events"
 
     rm "$events"

@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, to notice when a package is renamed or a download moves.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint and test suite (macOS, Bash 3.2)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install shellcheck stow
+      - run: shellcheck -x install.sh silverblue/*.sh tests/*.sh
+      - run: /bin/bash tests/install_test.sh
+
+  install:
+    name: Real install (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["fedora:latest", "debian:stable", "ubuntu:24.04"]
+    steps:
+      # Only what a normal machine already has and the bare images lack.
+      - name: Prepare the container
+        run: |
+          if command -v dnf >/dev/null; then
+            dnf install -y git sudo openssh-clients fontconfig
+          else
+            apt-get update
+            apt-get install -y git sudo openssh-client fontconfig
+          fi
+          useradd -m -s /bin/bash tester
+          echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester
+      - uses: actions/checkout@v7
+      - name: Install twice and check the result
+        run: |
+          cp -r . /home/tester/dotfiles
+          chown -R tester: /home/tester/dotfiles
+          sudo -u tester -H env CI=true TERM=xterm-256color \
+            bash /home/tester/dotfiles/tests/real_install.sh
