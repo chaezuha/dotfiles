@@ -45,6 +45,10 @@ for face in Regular Bold Italic BoldItalic; do
     check test -s "$HOME/.local/share/fonts/JetBrainsMonoNerdFont/JetBrainsMonoNerdFont-$face.ttf"
 done
 
+login_shell="$(getent passwd "$(id -un)" | cut -d: -f7)"
+check test "${login_shell##*/}" = zsh
+check grep -qx "$login_shell" /etc/shells
+
 # Everything is found and runs from a fresh login shell, as in a new terminal.
 for tool in nvim starship delta rg fd fzf zoxide gh; do
     check zsh -lic "$tool --version >/dev/null"

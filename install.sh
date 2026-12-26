@@ -48,8 +48,7 @@ install_fedora() {
     git-delta tree-sitter-cli zsh-autosuggestions zsh-syntax-highlighting ||
     warn "Could not install the optional packages; see the dnf output above."
 
-  # Not in the official Fedora repos, but try in case a repo provides it.
-  sudo dnf install -y starship 2>/dev/null || install_starship_fallback
+  install_starship
 }
 
 # Missing from older Debian/Ubuntu releases, so none of these may stop the install.
@@ -61,14 +60,16 @@ install_apt_optional() {
   done
 }
 
-# starship is not in Fedora (COPR only) and only in the newest Debian/Ubuntu
-# releases; fall back to the official installer, which drops a single binary
-# into ~/.local/bin.
-install_starship_fallback() {
-  if command -v starship >/dev/null 2>&1; then
-    return
+# starship.toml needs starship 1.23+ (the cpp module); older versions print a
+# warning at every prompt. Fedora doesn't package it and Debian 13 has 1.22, so
+# use the official installer, which drops a single binary into ~/.local/bin.
+install_starship() {
+  local version
+  version="$(starship --version 2>/dev/null | awk 'NR == 1 { print $2 }')" || version=""
+  if version_at_least "$version" 1.23; then
+    return 0
   fi
-  info "starship not available from the package manager; using the official installer"
+  info "Installing starship with the official installer"
   # The installer refuses a -b directory that doesn't exist yet (fresh installs).
   mkdir -p "$HOME/.local/bin"
   curl -fsSL https://starship.rs/install.sh | sh -s -- -y -b "$HOME/.local/bin" ||
@@ -151,7 +152,7 @@ link_fdfind() {
 # The plugins locked in lazy-lock.json (nvim-treesitter) need Neovim 0.12+,
 # which not every distro repo has caught up to (Debian stable, Ubuntu LTS). When
 # the packaged build is too old or missing, fall back to the official release
-# tarball in ~/.local/opt/nvim, like the starship fallback. The release binaries
+# tarball in ~/.local/opt/nvim, like starship. The release binaries
 # need glibc 2.34+, so older distros still end up with the warning.
 nvim_is_current() {
   "$1" --headless -u NONE -i NONE -n -c 'if has("nvim-0.12") | q | else | cq | endif' >/dev/null 2>&1
@@ -243,7 +244,7 @@ install_debian() {
     zsh zsh-autosuggestions zsh-syntax-highlighting
   install_apt_optional git-delta gh zoxide
   install_treesitter_cli
-  sudo apt-get install -y starship 2>/dev/null || install_starship_fallback
+  install_starship
   link_fdfind
 }
 
@@ -425,26 +426,24 @@ export_nvim_to_host() {
 }
 
 # Make zsh the login shell on Linux, matching macOS (where it is the default).
-# sudo chsh avoids the password prompt (sudo is already primed from the
-# package install) and behaves the same on every supported distro.
+# usermod rather than chsh, which minimal Fedora images don't have.
 set_default_shell_zsh() {
   # USER is unset in some containers.
   local zsh current user="${USER:-$(id -un)}"
   zsh="$(command -v zsh)" || {
-    warn "zsh not found; leaving login shell unchanged."; return 0
+    warn "zsh not found; leaving login shell unchanged."
+    return 0
   }
 
   current="$(getent passwd "$user" | cut -d: -f7)" || current=""
-  [ "$current" = "$zsh" ] && return 0
+  case "$current" in */zsh) return 0 ;; esac
 
-  grep -qx "$zsh" /etc/shells 2>/dev/null ||
-    warn "$zsh is not listed in /etc/shells; chsh may refuse it."
+  # PATH may find it as /usr/sbin/zsh (Fedora), which isn't a listed login shell.
+  zsh="$(grep -m1 '/zsh$' /etc/shells 2>/dev/null || printf '%s' "$zsh")"
 
   info "Changing login shell to $zsh (was ${current:-unknown})"
-  if ! sudo chsh -s "$zsh" "$user"; then
-    warn "Could not change the login shell (directory account?)." \
-      "Run manually: sudo usermod -s $zsh $user"
-  fi
+  sudo usermod -s "$zsh" "$user" ||
+    warn "Could not change the login shell (directory account?)."
 }
 
 # Platform-specific git settings live in ~/.gitconfig.local (included from

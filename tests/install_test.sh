@@ -405,7 +405,7 @@ test_ostree_host_main() {
     dnf() { forbidden dnf "$@"; }
     rpm-ostree() { forbidden rpm-ostree "$@"; }
     stow() { forbidden stow "$@"; }
-    chsh() { forbidden chsh "$@"; }
+    usermod() { forbidden usermod "$@"; }
     install_linux() { forbidden install_linux; }
     set_default_shell_zsh() { forbidden set_default_shell_zsh; }
     setup_git_credential_helper() { forbidden setup_git_credential_helper; }
@@ -824,7 +824,6 @@ test_fedora_packages() {
     assert grep -F 'optional packages' "$HOME/err"
     assert grep -Fx 'dnf install -y git stow nodejs npm python3 gcc unzip zsh' "$HOME/sudo"
     assert grep -F -- '--skip-unavailable neovim' "$HOME/sudo"
-    assert grep -Fx 'dnf install -y starship' "$HOME/sudo"
     # curl is already on the machine running the suite, so it is not installed.
     expect_failure grep -Fx 'dnf install -y curl' "$HOME/sudo"
     # Java is only for boxes.
@@ -892,13 +891,38 @@ test_default_shell_without_user() {
     sudo() { printf '%s\n' "$*" >>"$HOME/sudo"; }
     unset USER
     set_default_shell_zsh >/dev/null 2>&1
-    assert grep -Fx "chsh -s $(command -v zsh) $(id -un)" "$HOME/sudo"
+    # The path listed in /etc/shells, not whichever one PATH finds first.
+    assert grep -Fx "usermod -s $(grep -m1 '/zsh$' /etc/shells) $(id -un)" "$HOME/sudo"
+
+    # Already zsh, under any path: nothing to do.
+    rm "$HOME/sudo"
+    getent() { printf 'someone:x:1000:1000::/home/someone:/usr/bin/zsh\n'; }
+    set_default_shell_zsh >/dev/null 2>&1
+    assert test ! -e "$HOME/sudo"
+}
+
+test_starship_version_gate() {
+    local have=1.22.1
+    starship() { printf 'starship %s\nbranch:\n' "$have"; }
+    # shellcheck disable=SC2016 # expands in the sh it is piped to
+    curl() { printf 'touch "$HOME/installed"\n'; }
+    # Debian 13's is too old for starship.toml.
+    install_starship >/dev/null
+    assert test -e "$HOME/installed"
+    rm "$HOME/installed"
+    have=1.24.0
+    install_starship >/dev/null
+    assert test ! -e "$HOME/installed"
+    # Missing altogether.
+    starship() { return 127; }
+    install_starship >/dev/null
+    assert test -e "$HOME/installed"
 }
 
 for test_name in \
     test_version_at_least test_treesitter_cli_gate test_neovim_fallback_verifies \
     test_fedora_packages test_distro_dispatch test_apt_optional_failure_continues \
-    test_brew_failures test_default_shell_without_user \
+    test_brew_failures test_default_shell_without_user test_starship_version_gate \
     test_source_helpers test_backup_seed_and_rerun test_symlinked_home_backup test_stale_regular_backup \
     test_seed_destinations_and_failure test_no_clobber_results \
     test_unresolved_conflict test_backup_failure_rollback test_apply_failure_rollback \

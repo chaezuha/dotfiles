@@ -57,7 +57,7 @@ Shell changes for every machine go in `shell/.zshrc` (or `shell/.config/shell/*.
 ## Distro quirks
 
 - **Debian/Ubuntu:** `fd` is called `fdfind`, so it gets symlinked to `~/.local/bin/fd`. Older releases without `git-delta`, `gh` or `zoxide` packages just skip them.
-- **Any Linux:** if the distro doesn't package starship, delta or a new enough neovim (0.12+, which the locked plugins need), they get installed under `~/.local` instead. The neovim release binary needs glibc 2.34+.
+- **Any Linux:** starship comes from its official installer unless 1.23+ is already there. If the distro doesn't package delta or a new enough neovim (0.12+, which the locked plugins need), those get installed under `~/.local` too. The neovim release binary needs glibc 2.34+.
 - **tree-sitter CLI:** nvim-treesitter needs 0.26.1+, so the apt package is only installed when it's that new (Fedora's is). Otherwise LazyVim installs its own through mason the first time `nvim` starts (that binary needs glibc 2.39+).
 
 ## Fedora Silverblue
